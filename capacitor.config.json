@@ -1,0 +1,10 @@
+{
+  "appId": "com.camayyy.ptm",
+  "appName": "Camayyy PTM",
+  "webDir": "www",
+  "plugins": {
+    "LocalNotifications": {
+      "iconColor": "#C2410C"
+    }
+  }
+}
