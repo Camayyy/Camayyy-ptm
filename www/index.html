@@ -38,14 +38,15 @@ function say(t){hint.textContent=t;hint.style.display='block';setTimeout(functio
 document.getElementById('bi').style.display='none';
 var CP=window.Capacitor,PL=CP&&CP.Plugins||{},LN=PL.LocalNotifications,FS=PL.Filesystem,SH=PL.Share;
 function hash(s){var h=0;for(var i=0;i<s.length;i++)h=(h*31+s.charCodeAt(i))|0;return Math.abs(h)%2147000000+100}
-var lastSig='';
+var lastSig='',lastN=0,lastFirst=null,eo=0;
+function errOnce(e){if(Date.now()-eo>60000){eo=Date.now();say('Lỗi đặt nhắc việc: '+(e&&e.message||e))}}
 async function syncRem(force){
   if(!LN)return;var pm=await LN.checkPermissions();if(pm.display!=='granted')return;
   var w=document.getElementById('f-lv').contentWindow;if(!w||!w.byDate||!w.ds)return;
   var out=[],now=Date.now();
   for(var i=0;i<14;i++){var d=new Date();d.setDate(d.getDate()+i);
     (w.byDate(w.ds(d))||[]).forEach(function(t){if(!t.time||t.done)return;var p=t.time.split(':'),a=new Date(d.getFullYear(),d.getMonth(),d.getDate(),+p[0],+p[1]).getTime();if(a>now+5000)out.push({id:t.id,title:t.title,note:t.note||t.time,at:a})})}
-  out.sort(function(a,b){return a.at-b.at});out=out.slice(0,60);
+  out.sort(function(a,b){return a.at-b.at});out=out.slice(0,60);lastN=out.length;lastFirst=out[0]||null;
   var sig=JSON.stringify(out);if(!force&&sig===lastSig)return;
   var pend=await LN.getPending();
   if(pend.notifications.length)await LN.cancel({notifications:pend.notifications.map(function(n){return{id:n.id}})});
@@ -58,7 +59,8 @@ async function enable(){
   try{var e=await LN.checkExactNotificationSetting();if(e.exact_alarm!=='granted')await LN.changeExactNotificationSetting()}catch(x){}
   await syncRem(true);
   await LN.schedule({notifications:[{id:1,title:'✅ Camayyy PTM',body:'Thông báo đã hoạt động',schedule:{at:new Date(Date.now()+5000),allowWhileIdle:true}}]});
-  say('Đã bật. Thông báo thử sẽ đến sau vài giây.');
+  if(!lastN)say('Đã bật. Nhưng chưa có việc nào có GIỜ trong 14 ngày tới. Hãy nhập giờ cho việc rồi quay lại bấm nút này.');
+  else{var f=new Date(lastFirst.at);say('Đã đặt '+lastN+' nhắc việc, gần nhất lúc '+String(f.getHours()).padStart(2,'0')+':'+String(f.getMinutes()).padStart(2,'0')+' ('+lastFirst.title+'). Thông báo thử sẽ đến sau vài giây.')}
 }
 document.getElementById('bn').onclick=function(){enable().catch(function(e){say('Lỗi: '+e.message)})};
 window.ptmSave=async function(href,name){
@@ -68,7 +70,7 @@ window.ptmSave=async function(href,name){
     await SH.share({title:name,url:f.uri,dialogTitle:'Lưu hoặc gửi file'});
   }catch(e){say('Không xuất được file: '+e.message)}
 };
-setInterval(function(){syncRem(false).catch(function(){})},30000);
-document.addEventListener('visibilitychange',function(){if(!document.hidden)syncRem(false).catch(function(){})});
-window.addEventListener('load',function(){setTimeout(function(){syncRem(false).catch(function(){})},2500)});
+setInterval(function(){syncRem(false).catch(errOnce)},5000);
+document.addEventListener('visibilitychange',function(){syncRem(false).catch(errOnce)});
+window.addEventListener('load',function(){setTimeout(function(){syncRem(false).catch(errOnce)},2500)});
 </script></body></html>
