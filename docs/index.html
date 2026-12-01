@@ -78,6 +78,7 @@ window.addEventListener('load',function(){setTimeout(function(){syncRem(false).c
 // ===== Đồng bộ qua Supabase (dữ liệu được mã hóa bằng mã đồng bộ trước khi gửi) =====
 var KEYS=['cv','qlcs','qlkh2','expense-tool-v1'],OWN={'cv':'lv','qlcs':'kh','qlkh2':'kh','expense-tool-v1':'ct'};
 var CFG=window.PTM_CFG||{},ls=localStorage,snap={},settle={},pend={},ck=null,uid='',busy=false,tick=0,lastOk=0;
+CFG.url=String(CFG.url||'').trim().replace(/\/rest\/v1.*$/,'').replace(/\/+$/,'');CFG.key=String(CFG.key||'').trim();
 var meta={},hs={};try{meta=JSON.parse(ls.getItem('ptm_meta')||'{}');hs=JSON.parse(ls.getItem('ptm_h')||'{}')}catch(e){}
 function hh(s){var x=5381;for(var i=0;i<s.length;i++)x=((x<<5)+x+s.charCodeAt(i))|0;return s.length+':'+x}
 function setSnap(k,v){snap[k]=v;hs[k]=hh(v)}
@@ -92,34 +93,38 @@ async function initKey(code){
 }
 async function encS(s){var iv=crypto.getRandomValues(new Uint8Array(12)),c=await crypto.subtle.encrypt({name:'AES-GCM',iv:iv},ck,new TextEncoder().encode(s)),o=new Uint8Array(12+c.byteLength);o.set(iv);o.set(new Uint8Array(c),12);return b64(o)}
 async function decS(s){var a=unb64(s),p=await crypto.subtle.decrypt({name:'AES-GCM',iv:a.slice(0,12)},ck,a.slice(12));return new TextDecoder().decode(p)}
-function sbh(x){var h={apikey:CFG.key,'x-sync-id':uid,'content-type':'application/json'};if(/^eyJ/.test(CFG.key))h.Authorization='Bearer '+CFG.key;for(var k in x)h[k]=x[k];return h}
+function sbh(){var h={apikey:CFG.key,'content-type':'application/json'};if(/^eyJ/.test(CFG.key))h.Authorization='Bearer '+CFG.key;return h}
+async function rpc(fn,args){var r=await fetch(CFG.url+'/rest/v1/rpc/'+fn,{method:'POST',headers:sbh(),body:JSON.stringify(args)});if(!r.ok)throw new Error('Máy chủ trả lỗi '+r.status+' (đã chạy đúng đoạn SQL mới chưa?)');return r.status===204?null:r.json()}
+async function diag(){try{await fetch(CFG.url+'/auth/v1/health',{headers:{apikey:CFG.key}});return 'Truy cập được máy chủ nhưng yêu cầu đồng bộ bị chặn. Hãy chạy lại đoạn SQL mới.'}catch(e){return 'Không kết nối được tới '+CFG.url+'. Kiểm tra url trong config.js (dạng https://xxxx.supabase.co), thử mở địa chỉ đó trên trình duyệt; mạng có thể đang chặn supabase.co.'}}
+function errS(m){if(Date.now()-eo>30000){eo=Date.now();say(m)}}
 function typing(o){try{var f=document.getElementById('f-'+o).contentDocument.activeElement;return f&&/INPUT|TEXTAREA|SELECT/.test(f.tagName)}catch(e){return false}}
 function reloadOwners(){Object.keys(pend).forEach(function(o){if(typing(o))return;delete pend[o];if(loaded[o])document.getElementById('f-'+o).srcdoc=SRC[o]+'<!--'+Date.now()+'-->'})}
 async function cycle(pull){
   if(!ck||busy)return;busy=true;
   try{
     var rm={};
-    if(pull){var r=await fetch(CFG.url+'/rest/v1/ptm_sync?select=k,ts',{headers:sbh()});if(!r.ok)throw new Error('Máy chủ trả lỗi '+r.status);(await r.json()).forEach(function(x){rm[x.k]=x})}
+    if(pull){(await rpc('ptm_list',{p_uid:uid})||[]).forEach(function(x){rm[x.k]=x})}
     var up=[],applied=0,now=Date.now();
     for(var i=0;i<KEYS.length;i++){var k=KEYS[i],cur=ls.getItem(k),rw=rm[k];
       if(rw&&(!(k in meta)||rw.ts>meta[k])){
-        var r2=await fetch(CFG.url+'/rest/v1/ptm_sync?select=v&k=eq.'+encodeURIComponent(k),{headers:sbh()});
-        var rv=await decS((await r2.json())[0].v),first=!(k in meta);
+        var rv=await decS(await rpc('ptm_get',{p_uid:uid,p_k:k})),first=!(k in meta);
         if(first&&cur&&cur!==rv&&!confirm('Dữ liệu "'+k+'" trên thiết bị này khác với trên máy chủ.\nOK = lấy dữ liệu từ máy chủ\nHủy = đẩy dữ liệu của thiết bị này lên máy chủ')){meta[k]=rw.ts;snap[k]=undefined}
         else{ls.setItem(k,rv);setSnap(k,rv);meta[k]=rw.ts;settle[k]=now+8000;pend[OWN[k]]=1;applied++;continue}
       }
       if(settle[k]&&now<settle[k]){if(cur!==snap[k])snap[k]=cur;continue}
-      if(cur!==null&&cur!==snap[k]){var ts=Date.now();up.push({uid:uid,k:k,v:await encS(cur),ts:ts});meta[k]=ts;setSnap(k,cur)}
+      if(cur!==null&&cur!==snap[k]){var ts=Date.now();up.push({k:k,v:await encS(cur),ts:ts,cur:cur})}
     }
-    if(up.length){var p=await fetch(CFG.url+'/rest/v1/ptm_sync?on_conflict=uid,k',{method:'POST',headers:sbh({Prefer:'resolution=merge-duplicates,return=minimal'}),body:JSON.stringify(up)});if(!p.ok)throw new Error('Không gửi được dữ liệu ('+p.status+')')}
+    for(var j=0;j<up.length;j++)await rpc('ptm_put',{p_uid:uid,p_k:up[j].k,p_v:up[j].v,p_ts:up[j].ts});
+    up.forEach(function(u){meta[u.k]=u.ts;setSnap(u.k,u.cur)});
     ls.setItem('ptm_meta',JSON.stringify(meta));ls.setItem('ptm_h',JSON.stringify(hs));lastOk=Date.now();bs.textContent='🔄 Đã đồng bộ';
     if(applied)say('Đã cập nhật dữ liệu từ thiết bị khác.');
-  }catch(e){bs.textContent='🔄 Lỗi đồng bộ';if(pull||up&&up.length)say('Đồng bộ lỗi: '+(e.message||e))}
+  }catch(e){bs.textContent='🔄 Lỗi đồng bộ';var m=e.message||String(e);if(e instanceof TypeError)m=await diag();errS('Đồng bộ lỗi: '+m)}
   finally{busy=false}
 }
 async function startSync(code){await initKey(code);KEYS.forEach(function(k){var c=ls.getItem(k);snap[k]=(c!==null&&hs[k]===hh(c))?c:undefined});await cycle(true)}
 bs.onclick=async function(){
   if(!CFG.url||!CFG.key){say('Chưa cấu hình: điền url và key Supabase vào file config.js.');return}
+  try{if(JSON.parse(atob(CFG.key.split('.')[1])).role==='service_role'||/^sb_secret_/.test(CFG.key)){say('Đây là khóa bí mật, không được dùng. Hãy dùng khóa công khai (anon hoặc publishable).');return}}catch(e){if(/^sb_secret_/.test(CFG.key)){say('Đây là khóa bí mật, không được dùng.');return}}
   if(ls.getItem('ptm_code')){var t=lastOk?new Date(lastOk).toLocaleTimeString():'chưa';if(confirm('Đồng bộ đang bật (lần gần nhất: '+t+').\nBấm OK để tắt đồng bộ hoặc đổi mã trên thiết bị này.')){ls.removeItem('ptm_code');ls.removeItem('ptm_meta');ls.removeItem('ptm_h');meta={};hs={};ck=null;bs.textContent='🔄 Đồng bộ'}return}
   var c=prompt('Đặt mã đồng bộ (ít nhất 8 ký tự, dùng GIỐNG NHAU trên mọi thiết bị, không chia sẻ cho người khác):');
   if(!c)return;if(c.length<8){say('Mã cần ít nhất 8 ký tự.');return}
